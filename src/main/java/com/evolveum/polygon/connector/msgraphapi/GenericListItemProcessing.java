@@ -1,8 +1,8 @@
 package com.evolveum.polygon.connector.msgraphapi;
 
-import org.apache.http.client.methods.HttpEntityEnclosingRequestBase;
-import org.apache.http.client.methods.HttpPatch;
-import org.apache.http.client.utils.URIBuilder;
+import org.apache.hc.client5.http.classic.methods.HttpPatch;
+import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
+import org.apache.hc.core5.net.URIBuilder;
 import org.identityconnectors.framework.common.exceptions.InvalidAttributeValueException;
 import org.identityconnectors.framework.common.objects.*;
 import org.identityconnectors.framework.common.objects.filter.EqualsFilter;
@@ -133,7 +133,7 @@ public class GenericListItemProcessing extends ObjectProcessing {
         URI uri = endpoint.getUri(uriBuilder);
         LOG.info("update column, PATCH");
         LOG.info("Path: {0}", uri);
-        HttpEntityEnclosingRequestBase request = new HttpPatch(uri);
+        HttpPatch request = new HttpPatch(uri);
 
         endpoint.callRequest(request, updateValues, false);
         return null;

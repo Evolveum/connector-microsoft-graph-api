@@ -1,8 +1,8 @@
 package com.evolveum.polygon.connector.msgraphapi;
 
 import com.evolveum.polygon.connector.msgraphapi.util.ResourceQuery;
-import org.apache.http.client.methods.*;
-import org.apache.http.client.utils.URIBuilder;
+import org.apache.hc.client5.http.classic.methods.*;
+import org.apache.hc.core5.net.URIBuilder;
 import org.identityconnectors.framework.common.exceptions.AlreadyExistsException;
 import org.identityconnectors.framework.common.exceptions.InvalidAttributeValueException;
 import org.identityconnectors.framework.common.exceptions.OperationTimeoutException;
@@ -302,7 +302,7 @@ public class GroupProcessing extends ObjectProcessing {
         uriBuilder.setPath(GROUPS);
         URI uri = endpoint.getUri(uriBuilder);
         LOG.info("Path: {0}", uri);
-        HttpEntityEnclosingRequestBase request = new HttpPost(uri);
+        HttpPost request = new HttpPost(uri);
         JSONObject jsonObject = buildLayeredAttributeJSON(attributes, EXCLUDE_ATTRS_OF_GROUP);
         String groupDisplayName = jsonObject.getString(getNameAttribute());
 
@@ -401,7 +401,7 @@ public class GroupProcessing extends ObjectProcessing {
         uriBuilder.setPath(GROUPS + "/" + uid.getUidValue());
         URI uri = endpoint.getUri(uriBuilder);
         LOG.info("Path: {0}", uri);
-        HttpEntityEnclosingRequestBase request = new HttpPatch(uri);
+        HttpPatch request = new HttpPatch(uri);
         List<JSONObject> attributeList = buildLayeredAttribute(oldJson, attrsDelta, EXCLUDE_ATTRS_OF_GROUP, Collections.emptySet());
         endpoint.callRequestNoContentNoJson(request, attributeList);
 
@@ -550,8 +550,8 @@ public class GroupProcessing extends ObjectProcessing {
         LOG.info("uri {0}", uri);
 
 
-        HttpEntityEnclosingRequestBase request;
-        LOG.info("HttpEntityEnclosingRequestBase request");
+        HttpPost request;
+        LOG.info("HTTP POST request");
 
         request = new HttpPost(uri);
         LOG.info("create true - HTTP POST {0}", uri);
@@ -582,7 +582,7 @@ public class GroupProcessing extends ObjectProcessing {
         LOG.info("Uri for delete: {0}", uriBuilder);
 
         final URI uri = endpoint.getUri(uriBuilder);
-        final HttpRequestBase request = new HttpDelete(uri);
+        final HttpDelete request = new HttpDelete(uri);
         endpoint.callRequest(request, false);
     }
 
@@ -725,7 +725,7 @@ public class GroupProcessing extends ObjectProcessing {
         accounts.getValue().forEach(it -> {
             final String ownerQuery = USERS + "/" + it.toString();
             try {
-                json.put(endpoint.createURIBuilder().setPath(ownerQuery).build().toString());
+                json.put(endpoint.getUri(endpoint.createURIBuilder().setPath(ownerQuery)).toString());
             } catch (Exception e) {
                 // Unable to create an URI from member
             }

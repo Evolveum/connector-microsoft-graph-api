@@ -3,20 +3,18 @@ package com.evolveum.polygon.connector.msgraphapi;
 import com.evolveum.polygon.connector.msgraphapi.authentication.MsalTokenProvider;
 import com.evolveum.polygon.connector.msgraphapi.authentication.TokenAcquisitionException;
 import com.evolveum.polygon.connector.msgraphapi.authentication.TokenProvider;
+import com.evolveum.polygon.connector.msgraphapi.transport.AsyncGraphTransport;
+import com.evolveum.polygon.connector.msgraphapi.transport.ConnectorResponseResult;
+import com.evolveum.polygon.connector.msgraphapi.transport.ResponseTooLargeException;
 import com.evolveum.polygon.connector.msgraphapi.util.PolyTrustManager;
-import org.apache.http.*;
-import org.apache.http.client.HttpRequestRetryHandler;
-import org.apache.http.client.ServiceUnavailableRetryStrategy;
-import org.apache.http.client.methods.*;
-import org.apache.http.client.protocol.HttpClientContext;
-import org.apache.http.client.utils.URIBuilder;
-import org.apache.http.conn.ssl.SSLConnectionSocketFactory;
-import org.apache.http.entity.ByteArrayEntity;
-
-import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClientBuilder;
-import org.apache.http.protocol.HttpContext;
-import org.apache.http.util.EntityUtils;
+import org.apache.hc.client5.http.async.methods.SimpleHttpRequest;
+import org.apache.hc.client5.http.async.methods.SimpleRequestBuilder;
+import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
+import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.Header;
+import org.apache.hc.core5.http.HttpHeaders;
+import org.apache.hc.core5.http.HttpStatus;
+import org.apache.hc.core5.net.URIBuilder;
 import org.identityconnectors.common.StringUtil;
 import org.identityconnectors.framework.common.exceptions.*;
 import org.identityconnectors.framework.common.objects.Attribute;
@@ -26,15 +24,20 @@ import org.json.JSONObject;
 
 import javax.net.ssl.*;
 import java.io.*;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.evolveum.polygon.connector.msgraphapi.ObjectProcessing.LOG;
@@ -45,15 +48,17 @@ import static com.evolveum.polygon.connector.msgraphapi.ObjectProcessing.TOP;
  * Facilitates HTTP access to Microsoft services.
  */
 public class GraphEndpoint {
-    private final static String API_ENDPOINT = "graph.microsoft.com/v1.0";
+    private final static String API_ENDPOINT = "graph.microsoft.com";
+    private final static String API_PATH = "/v1.0";
     private final static String GRAPH_SCOPE = "https://graph.microsoft.com/.default";
+    private final static int MAX_REQUEST_ENTITY_BYTES = 10 * 1024 * 1024;
     //private static final int MAX_THROTTLING_RETRY_COUNT = 3;
 
     private final MSGraphConfiguration configuration;
     private final URIBuilder uriBuilder;
     private final TokenProvider tokenProvider;
     private SchemaTranslator schemaTranslator;
-    private CloseableHttpClient httpClient;
+    private AsyncGraphTransport transport;
     private Boolean throttling = false;
     private Boolean validateWithCustomAndDefaultTrust = false;
 
@@ -75,11 +80,11 @@ public class GraphEndpoint {
     GraphEndpoint(
             MSGraphConfiguration configuration,
             TokenProvider tokenProvider,
-            CloseableHttpClient httpClient) {
+            AsyncGraphTransport transport) {
         this.configuration = configuration;
         this.uriBuilder = createURIBuilder();
         this.tokenProvider = tokenProvider;
-        this.httpClient = httpClient;
+        this.transport = transport;
         initSchema();
     }
 
@@ -113,38 +118,9 @@ public class GraphEndpoint {
     }
 
     protected void initHttpClient() {
-        final HttpClientBuilder clientBuilder = HttpClientBuilder.create();
-        clientBuilder.setRetryHandler(myRetryHandler);
-        clientBuilder.setServiceUnavailableRetryStrategy(new ServiceUnavailableRetryStrategy() {
-            @Override
-            public boolean retryRequest(HttpResponse response, int executionCount, HttpContext context) {
-                return executionCount <= 7 && response.getStatusLine().getStatusCode() >= 500 && response.getStatusLine().getStatusCode() < 600;
-            }
-
-            @Override
-            public long getRetryInterval() {
-                return 3000;
-            }
-        });
-        if (configuration.hasProxy()) {
-            LOG.info("Executing request through proxy[{0}]", configuration.getProxyAddress());
-            clientBuilder.setProxy(
-                    new HttpHost(configuration.getProxyAddress().getAddress(), configuration.getProxyAddress().getPort())
-            );
-        }
-
-        if(configuration.isValidateWithFailoverTrust()){
-
-        clientBuilder.setSSLSocketFactory(new SSLConnectionSocketFactory(createCustomSSLSocketFactory(),
-                new HostnameVerifier() {
-                    @Override
-                    public boolean verify(String hostname, SSLSession session) {
-                        return hostname!=null ? hostname.equals(session.getPeerHost()) : false;
-                    }
-                }));
-        }
-
-        httpClient = clientBuilder.build();
+        SSLContext sslContext = configuration.isValidateWithFailoverTrust()
+                ? createCustomSSLContext() : null;
+        transport = new AsyncGraphTransport(configuration, sslContext);
     }
 
     private String acquireAccessToken(boolean forceReacquisition) {
@@ -181,6 +157,12 @@ public class GraphEndpoint {
     public URI getUri(URIBuilder uriBuilder) {
         URI uri;
         try {
+            String path = uriBuilder.getPath();
+            if (path == null || path.isEmpty()) {
+                uriBuilder.setPath(API_PATH);
+            } else if (!path.equals(API_PATH) && !path.startsWith(API_PATH + "/")) {
+                uriBuilder.setPath(API_PATH + (path.startsWith("/") ? path : "/" + path));
+            }
             uri = uriBuilder.build();
         } catch (URISyntaxException e) {
             throw new ConnectorException("It is not possible to create URI" + e.getLocalizedMessage(), e);
@@ -188,56 +170,12 @@ public class GraphEndpoint {
         return uri;
     }
 
-    HttpRequestRetryHandler myRetryHandler = new HttpRequestRetryHandler() {
 
-        public boolean retryRequest(
-                IOException exception,
-                int executionCount,
-                HttpContext context) {
-            if (executionCount >= 10) {
-                // Do not retry if over max retry count
-                return false;
-            }
-        /*if (exception instanceof InterruptedIOException) {
-            // Timeout
-            return false;
-        }
-        if (exception instanceof UnknownHostException) {
-            // Unknown host
-            return false;
-        }
-        if (exception instanceof ConnectTimeoutException) {
-            // Connection refused
-            return false;
-        }
-        if (exception instanceof SSLException) {
-            // SSL handshake exception
-            return false;
-        } */
-
-            HttpClientContext clientContext = HttpClientContext.adapt(context);
-            HttpRequest request = clientContext.getRequest();
-            boolean idempotent = !(request instanceof HttpEntityEnclosingRequest);
-            if (idempotent) {
-                // Retry if the request is considered idempotent
-                return true;
-            }
-
-            if (exception instanceof org.apache.http.NoHttpResponseException) {
-                LOG.warn("No response from server on " + executionCount + " call");
-                return true;
-            }
-
-            return false;
-        }
-
-    };
-
-    CloseableHttpResponse executeRequest(HttpUriRequest request, boolean useDefaultErrorHandling) {
+    ConnectorResponseResult executeRequest(HttpUriRequestBase request, boolean useDefaultErrorHandling) {
         if (request == null) {
             throw new InvalidAttributeValueException("Request not provided");
         }
-        if (request.getURI().toString().contains("photo")) {
+        if (getRequestUri(request).toString().contains("photo")) {
             request.setHeader("Content-Type", "image/jpg");
         }
         else {
@@ -245,7 +183,7 @@ public class GraphEndpoint {
         }
 
         request.setHeader("ConsistencyLevel", "eventual");
-        CloseableHttpResponse response;
+        ConnectorResponseResult response;
         int retryCount = 0;
         AtomicBoolean authenticationRetried = new AtomicBoolean(false);
         try {
@@ -256,84 +194,139 @@ public class GraphEndpoint {
             }
             while (throttling) {
                 throttling = false;
+                if (!isSafeRetryMethod(request.getMethod())) {
+                    throw new ConnectorException(
+                            "Microsoft Graph throttled a request that cannot be safely retried.");
+                }
                 LOG.ok("Current retry count: {0}", retryCount);
                 if (retryCount >= configuration.getThrottlingRetryCount()) {
-                    response.close();
                     throw new ConnectorException("Max retry count for request throttling exceeded! Request was not successful");
                 }
                 retryCount++;
-                Header[] callHeaders = response.getAllHeaders();
-                if (callHeaders != null) {
-                    for (Header header : callHeaders) {
-                        if (header.getName().equals("Retry-After")) {
-                            String tmpRaHeadValue = header.getValue();
-                            if (tmpRaHeadValue != null && !tmpRaHeadValue.isEmpty()) {
-                                long retryAfter = (long) (Float.parseFloat(tmpRaHeadValue) * 1000);
-                                long maxWail = (long) (Float.parseFloat(configuration.getThrottlingRetryWait()) * 1000);
-                                LOG.ok("Max retry time in ms: {0}", maxWail);
-                                LOG.ok("Returned retry time in ms: {0}", retryAfter);
-                                if (retryAfter > maxWail) {
-                                    response.close();
-                                    throw new ConnectorException("Max time for request throttling exceeded! Request was not successful");
-                                }
-                                response.close();
-                                Thread.sleep(retryAfter);
-                                LOG.ok("Throttling retry");
+                long retryAfterMillis = retryAfterMillis(response);
+                LOG.ok("Throttling retry delay in ms: {0}", retryAfterMillis);
+                Thread.sleep(retryAfterMillis);
+                LOG.ok("Throttling retry");
 
-                                response = executeAuthenticated(request, authenticationRetried);
-                                processResponseErrors(response, false);
-                            }
-                        }
-                    }
-                }
+                response = executeAuthenticated(request, authenticationRetried);
+                processResponseErrors(response, false);
             }
 
             return response;
 
-        } catch (IOException | InterruptedException e) {
-            StringBuilder sb = new StringBuilder();
-            LOG.ok("The exception type: {0}", e.getClass());
-            sb.append("It is not possible to execute request:").append(request.toString()).append(";")
-                    .append(e.getLocalizedMessage());
-            if (e instanceof IOException) {
-                throw new ConnectorIOException(sb.toString(), e);
-            } else {
-
-                throw new ConnectorException(sb.toString(), e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new ConnectorException("Microsoft Graph request was interrupted.", e);
+        } catch (TimeoutException e) {
+            throw new OperationTimeoutException("Microsoft Graph request timed out.", e);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof ResponseTooLargeException) {
+                throw new ConnectorException("Microsoft Graph response exceeds the configured maximum size.", e.getCause());
             }
+            throw new ConnectorIOException("Microsoft Graph request failed.", e.getCause());
         }
     }
 
-    private CloseableHttpResponse executeAuthenticated(
-            HttpUriRequest request, AtomicBoolean authenticationRetried) throws IOException {
+    private ConnectorResponseResult executeAuthenticated(
+            HttpUriRequestBase request, AtomicBoolean authenticationRetried)
+            throws InterruptedException, ExecutionException, TimeoutException {
         request.setHeader(HttpHeaders.AUTHORIZATION, "Bearer " + acquireAccessToken(false));
-        CloseableHttpResponse response = httpClient.execute(request);
-        if (response.getStatusLine().getStatusCode() != HttpStatus.SC_UNAUTHORIZED) {
+        ConnectorResponseResult response = executeTransport(request);
+        if (response.getStatusCode() != HttpStatus.SC_UNAUTHORIZED) {
             return response;
         }
 
-        response.close();
+        if (!isSafeRetryMethod(request.getMethod())) {
+            throw new ConnectionFailedException(
+                    "Microsoft Graph rejected authentication; the write request was not replayed.");
+        }
         if (!authenticationRetried.compareAndSet(false, true)) {
             throw new ConnectionFailedException(
                     "Microsoft Graph rejected the refreshed access token (HTTP 401).");
         }
 
         request.setHeader(HttpHeaders.AUTHORIZATION, "Bearer " + acquireAccessToken(true));
-        CloseableHttpResponse retriedResponse = httpClient.execute(request);
-        if (retriedResponse.getStatusLine().getStatusCode() == HttpStatus.SC_UNAUTHORIZED) {
-            retriedResponse.close();
+        ConnectorResponseResult retriedResponse = executeTransport(request, false);
+        if (retriedResponse.getStatusCode() == HttpStatus.SC_UNAUTHORIZED) {
             throw new ConnectionFailedException(
                     "Microsoft Graph rejected the refreshed access token (HTTP 401).");
         }
         return retriedResponse;
     }
 
+    private ConnectorResponseResult executeTransport(HttpUriRequestBase request)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        return executeTransport(request, true);
+    }
 
-    public void processResponseErrors(CloseableHttpResponse response, boolean maxRetriesExceeded) {
+    private ConnectorResponseResult executeTransport(
+            HttpUriRequestBase request, boolean retriesAllowed)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        SimpleRequestBuilder builder = SimpleRequestBuilder.create(request.getMethod()).setUri(getRequestUri(request));
+        for (Header header : request.getHeaders()) {
+            builder.addHeader(header);
+        }
+        if (request.getEntity() != null) {
+            try (InputStream content = request.getEntity().getContent()) {
+                long declaredLength = request.getEntity().getContentLength();
+                if (declaredLength > MAX_REQUEST_ENTITY_BYTES) {
+                    throw new IOException("Microsoft Graph request entity exceeds the maximum size.");
+                }
+                byte[] body = content.readNBytes(MAX_REQUEST_ENTITY_BYTES + 1);
+                if (body.length > MAX_REQUEST_ENTITY_BYTES) {
+                    throw new IOException("Microsoft Graph request entity exceeds the maximum size.");
+                }
+                builder.setBody(body, ContentType.parse(request.getEntity().getContentType()));
+            } catch (IOException e) {
+                throw new ExecutionException(e);
+            }
+        }
+        SimpleHttpRequest transportRequest = builder.build();
+        return retriesAllowed
+                ? transport.execute(transportRequest)
+                : transport.executeWithoutRetries(transportRequest);
+    }
+
+    private long retryAfterMillis(ConnectorResponseResult response) {
+        long maximumWaitMillis = decimalSecondsToMillis(
+                configuration.getThrottlingRetryWait(), "configured throttling wait");
+        for (Header header : response.getHeaders()) {
+            if (header.getName().equalsIgnoreCase("Retry-After")) {
+                long retryAfterMillis = decimalSecondsToMillis(
+                        header.getValue(), "Microsoft Graph Retry-After");
+                if (retryAfterMillis > maximumWaitMillis) {
+                    throw new ConnectorException(
+                            "Max time for request throttling exceeded! Request was not successful");
+                }
+                return retryAfterMillis;
+            }
+        }
+        throw new ConnectorException(
+                "Microsoft Graph throttling response did not contain a valid Retry-After value.");
+    }
+
+    private static long decimalSecondsToMillis(String value, String description) {
+        try {
+            BigDecimal seconds = new BigDecimal(value == null ? "" : value.trim());
+            if (seconds.signum() < 0) {
+                throw new NumberFormatException("negative value");
+            }
+            return seconds.movePointRight(3).setScale(0, RoundingMode.FLOOR).longValueExact();
+        } catch (NumberFormatException | ArithmeticException e) {
+            throw new ConnectorException(description + " must be a bounded non-negative number.", e);
+        }
+    }
+
+    private static boolean isSafeRetryMethod(String method) {
+        return "GET".equalsIgnoreCase(method) || "HEAD".equalsIgnoreCase(method);
+    }
+
+
+    public void processResponseErrors(ConnectorResponseResult response, boolean maxRetriesExceeded) {
         if (response == null) {
             throw new InvalidAttributeValueException("Response not provided ");
         }
-        int statusCode = response.getStatusLine().getStatusCode();
+        int statusCode = response.getStatusCode();
         if (statusCode >= 200 && statusCode <= 299) {
             return;
         }
@@ -345,12 +338,7 @@ public class GraphEndpoint {
             LOG.info("Status code 404 caught in processResponseErrors {0}", response.getStatusLine().getReasonPhrase());
             return;
         }*/
-        String responseBody = null;
-        try {
-            responseBody = EntityUtils.toString(response.getEntity());
-        } catch (IOException e) {
-            LOG.warn("cannot read response body: " + e, e);
-        }
+        String responseBody = new String(response.getBody(), StandardCharsets.UTF_8);
         String maxRetriesExceededMessage = "";
         if (maxRetriesExceeded) {
             maxRetriesExceededMessage = "Maximum retry attempts '" + this.configuration.getPostCreateReadMaxRetryCount() + "' were exceeded!";
@@ -358,7 +346,7 @@ public class GraphEndpoint {
 
         String providerErrorCode = extractProviderErrorCode(responseBody);
         String message = maxRetriesExceededMessage + "HTTP error " + statusCode + " "
-                + response.getStatusLine().getReasonPhrase()
+                + ""
                 + (providerErrorCode == null ? "" : " (provider code: " + providerErrorCode + ")");
         String classificationText = responseBody == null ? "" : responseBody;
         //LOG.error("{0}", message);
@@ -431,7 +419,7 @@ public class GraphEndpoint {
     }
 
 
-    protected JSONObject callRequest(HttpRequestBase request, boolean parseResult) {
+    protected JSONObject callRequest(HttpUriRequestBase request, boolean parseResult) {
         if (request == null) {
             throw new InvalidAttributeValueException("Request not provided or empty");
         }
@@ -440,59 +428,53 @@ public class GraphEndpoint {
         request.setHeader("ConsistencyLevel", "eventual");
 
         if (LOG.isOk()) {
-            LOG.ok("URL in request: {0}", request.getRequestLine().getUri());
+            LOG.ok("Request method: {0}", request.getMethod());
         }
-        if (request.getURI().toString().contains("photo")){
+        if (getRequestUri(request).toString().contains("photo")){
             // this uri check is necessary otherwise inspecting of shadow w/o photo returns 404
             return callRequestPhoto(request);
         }
-        if (request.getURI().toString().contains("roleAssignments")){
+        if (getRequestUri(request).toString().contains("roleAssignments")){
             // this uri check is necessary otherwise inspecting of newly created user role assignments returns 404
             return roleAssignments(request);
         }
-        try (CloseableHttpResponse response = executeRequest(request, true)) {
-            processResponseErrors(response, false);
-            if (response.getStatusLine().getStatusCode() == 204) {
-                LOG.ok("204 - No Content ");
-                return null;
-            } else if (response.getStatusLine().getStatusCode() == 200 && !parseResult) {
-                LOG.ok("200 - OK");
-                return null;
-            }
-
-            result = EntityUtils.toString(response.getEntity());
-            if (!parseResult) {
-                return null;
-            }
-            return new JSONObject(result);
-        } catch (IOException e) {
-            throw new ConnectorIOException();
+        ConnectorResponseResult response = executeRequest(request, true);
+        processResponseErrors(response, false);
+        if (response.getStatusCode() == 204) {
+            LOG.ok("204 - No Content ");
+            return null;
+        } else if (response.getStatusCode() == 200 && !parseResult) {
+            LOG.ok("200 - OK");
+            return null;
         }
+
+        result = new String(response.getBody(), StandardCharsets.UTF_8);
+        if (!parseResult) {
+            return null;
+        }
+        return new JSONObject(result);
 
     }
 
-    private JSONObject roleAssignments(HttpRequestBase request) {
+    private JSONObject roleAssignments(HttpUriRequestBase request) {
         int roleAssignmentsRetryCount = 0;
         do {
-            try (CloseableHttpResponse response = executeRequest(request,false)) {
-                if (response.getStatusLine().getStatusCode() == 404) {
-                    roleAssignmentsRetryCount++;
-                    if (roleAssignmentsRetryCount >= this.configuration.getPostCreateReadMaxRetryCount()) {
-                        processResponseErrors(response, true);
-                        return null;
-                    }
-                } else {
-                    processResponseErrors(response, false);
-                    if (response.getStatusLine().getStatusCode() == 204) {
-                        LOG.ok("204 - No Content ");
-                        return null;
-                    }
-
-                    String result = EntityUtils.toString(response.getEntity());
-                    return new JSONObject(result);
+            ConnectorResponseResult response = executeRequest(request,false);
+            if (response.getStatusCode() == 404) {
+                roleAssignmentsRetryCount++;
+                if (roleAssignmentsRetryCount >= this.configuration.getPostCreateReadMaxRetryCount()) {
+                    processResponseErrors(response, true);
+                    return null;
                 }
-            } catch (IOException e) {
-                throw new ConnectorIOException();
+            } else {
+                processResponseErrors(response, false);
+                if (response.getStatusCode() == 204) {
+                    LOG.ok("204 - No Content ");
+                    return null;
+                }
+
+                String result = new String(response.getBody(), StandardCharsets.UTF_8);
+                return new JSONObject(result);
             }
 
             try {
@@ -505,59 +487,48 @@ public class GraphEndpoint {
         return null;
     }
 
-    private JSONObject callRequestPhoto(HttpRequestBase request) {
+    private JSONObject callRequestPhoto(HttpUriRequestBase request) {
         String result;
 
-        try (CloseableHttpResponse response = executeRequest(request, false)) {
-            if (response.getStatusLine().getStatusCode() == 404){
-                return new JSONObject(Collections.singletonMap("data", null));
-            }
-            else {
-                processResponseErrors(response, false);
-                result = java.util.Base64.getEncoder().encodeToString(EntityUtils.toByteArray(response.getEntity()));
-                return new JSONObject(Collections.singletonMap("data", result));
-            }
-        } catch (IOException e) {
-            throw new ConnectorIOException();
+        ConnectorResponseResult response = executeRequest(request, false);
+        if (response.getStatusCode() == 404){
+            return new JSONObject(Collections.singletonMap("data", null));
+        }
+        else {
+            processResponseErrors(response, false);
+            result = java.util.Base64.getEncoder().encodeToString(response.getBody());
+            return new JSONObject(Collections.singletonMap("data", result));
         }
     }
 
-    public JSONObject callRequest(HttpEntityEnclosingRequestBase request, JSONObject json, Boolean parseResult) {
-        LOG.info("request URI: {0}", request.getURI());
+    public JSONObject callRequest(HttpUriRequestBase request, JSONObject json, Boolean parseResult) {
+        LOG.info("request method: {0}", request.getMethod());
 
-        HttpEntity entity;
         byte[] jsonByte;
         try {
             jsonByte = json.toString().getBytes("UTF-8");
         } catch (UnsupportedEncodingException e) {
             throw new ConnectorIOException("Failed to encode the request payload as UTF-8.", e);
         }
-        entity = new ByteArrayEntity(jsonByte);
-
-        request.setEntity(entity);
+        request.setEntity(new org.apache.hc.core5.http.io.entity.ByteArrayEntity(jsonByte, ContentType.APPLICATION_JSON));
         // execute request
-        try (CloseableHttpResponse response = executeRequest(request, true)) {
-            processResponseErrors(response, false);
-            int statusCode = response.getStatusLine().getStatusCode();
-            if (statusCode == 201) {
-                LOG.ok("201 - Created");
-            } else if (statusCode == 204) {
-                LOG.ok("204 - no content");
-            } else {
-                LOG.info("statuscode - {0}", statusCode);
-            }
-
-            if (!parseResult) {
-                return null;
-            }
-
-            HttpEntity responseEntity = response.getEntity();
-            byte[] byteResult = EntityUtils.toByteArray(responseEntity);
-            String result = new String(byteResult, Charset.forName("ISO-8859-2"));
-            return new JSONObject(result);
-        } catch (IOException e) {
-            throw new ConnectorIOException("Failed to read the Microsoft Graph response.", e);
+        ConnectorResponseResult response = executeRequest(request, true);
+        processResponseErrors(response, false);
+        int statusCode = response.getStatusCode();
+        if (statusCode == 201) {
+            LOG.ok("201 - Created");
+        } else if (statusCode == 204) {
+            LOG.ok("204 - no content");
+        } else {
+            LOG.info("statuscode - {0}", statusCode);
         }
+
+        if (!parseResult) {
+            return null;
+        }
+
+            String result = new String(response.getBody(), Charset.forName("ISO-8859-2"));
+        return new JSONObject(result);
     }
 
     protected JSONObject executeGetRequest(String path, String customQuery, OperationOptions options) {
@@ -569,18 +540,10 @@ public class GraphEndpoint {
             LOG.ok("setCustomQuery {0}", uribuilder);
         }
 
-        try {
-            URI uri = uribuilder.build();
-            LOG.info("uri {0}", uri);
-            HttpRequestBase request = new HttpGet(uri);
-            return callRequest(request, true);
-
-        } catch (URISyntaxException e) {
-            StringBuilder sb = new StringBuilder();
-            sb.append("It was not possible create URI from UriBuilder:").append(uriBuilder).append(";")
-                    .append(e.getLocalizedMessage());
-            throw new ConnectorException(sb.toString(), e);
-        }
+        URI uri = getUri(uribuilder);
+        LOG.info("uri {0}", uri);
+        HttpUriRequestBase request = new org.apache.hc.client5.http.classic.methods.HttpGet(uri);
+        return callRequest(request, true);
     }
 
     // If the resource indicated by the "path" argument does not support paging, the "paging" argument must be false
@@ -621,19 +584,11 @@ public class GraphEndpoint {
             LOG.ok("setCustomQuery {0}", uribuilder);
         }
 
-        URI uri;
-        try {
-            uri = uribuilder.build();
-        } catch (URISyntaxException e) {
-            StringBuilder sb = new StringBuilder();
-            sb.append("It was not possible create URI from UriBuilder:").append(uriBuilder).append(";")
-                    .append(e.getLocalizedMessage());
-            throw new ConnectorException(sb.toString(), e);
-        }
+        URI uri = getUri(uribuilder);
 
         // Handle paging if the response contains @odata.nextLink
         do {
-            HttpRequestBase request = new HttpGet(uri);
+            HttpUriRequestBase request = new org.apache.hc.client5.http.classic.methods.HttpGet(uri);
             LOG.info("request {0}", request);
 
             final JSONObject response = callRequest(request, true);
@@ -675,41 +630,33 @@ public class GraphEndpoint {
         return object.getString("@odata.nextLink");
     }
 
-    protected void callRequestNoContent(HttpEntityEnclosingRequestBase request, Set<Attribute> attributes, JSONObject jsonObject) {
+    protected void callRequestNoContent(HttpUriRequestBase request, Set<Attribute> attributes, JSONObject jsonObject) {
         if (request == null) {
             throw new InvalidAttributeValueException("Request not provided or empty");
         }
 
+        request.setEntity(new org.apache.hc.core5.http.io.entity.ByteArrayEntity(
+                jsonObject.toString().getBytes(StandardCharsets.UTF_8), ContentType.APPLICATION_JSON));
 
-        HttpEntity entity = null;
-        JSONObject json = new JSONObject();
-
-        try {
-            entity = new ByteArrayEntity(jsonObject.toString().getBytes("UTF-8"));
-        } catch (UnsupportedEncodingException e) {
-            StringBuilder sb = new StringBuilder();
-            sb.append("Unsupported Encoding when creating object in Box").append(";").append(e.getLocalizedMessage());
-            throw new ConnectorException(sb.toString(), e);
+        ConnectorResponseResult response = executeRequest(request, true);
+        processResponseErrors(response, false);
+        int statusCode = response.getStatusCode();
+        if (statusCode == 204) {
+            LOG.ok("204 - No content, Update was successful");
+        } else {
+            LOG.error("Not updated, statusCode: {0}", statusCode);
         }
-
-        request.setEntity(entity);
-
-        try (CloseableHttpResponse response = executeRequest(request, true)) {
-            processResponseErrors(response, false);
-            int statusCode = response.getStatusLine().getStatusCode();
-            if (statusCode == 204) {
-                LOG.ok("204 - No content, Update was successful");
-            } else {
-                LOG.error("Not updated, statusCode: {0}", statusCode);
-            }
-        } catch (IOException e) {
-            throw new ConnectorIOException();
-        }
-
-
     }
 
-    protected void callRequestNoContentNoJson(HttpEntityEnclosingRequestBase request, List<JSONObject> jsonObjects) {
+    private URI getRequestUri(HttpUriRequestBase request) {
+        try {
+            return request.getUri();
+        } catch (URISyntaxException e) {
+            throw new ConnectorException("Microsoft Graph request URI is invalid.", e);
+        }
+    }
+
+    protected void callRequestNoContentNoJson(HttpUriRequestBase request, List<JSONObject> jsonObjects) {
         if (request == null) {
             throw new InvalidAttributeValueException("Request not provided or empty");
         }
@@ -717,31 +664,26 @@ public class GraphEndpoint {
         // Azure AD and SharePoint Online attributes cannot be updated together. Therefore, it is necessary to update them separately.
         // Reference: https://learn.microsoft.com/en-us/graph/api/user-update?view=graph-rest-1.0&tabs=http
         for (JSONObject jsonObject : jsonObjects) {
-            HttpEntity entity = null;
+            request.setEntity(new org.apache.hc.core5.http.io.entity.ByteArrayEntity(
+                    jsonObject.toString().getBytes(StandardCharsets.UTF_8), ContentType.APPLICATION_JSON));
 
-            try {
-                entity = new ByteArrayEntity(jsonObject.toString().getBytes("UTF-8"));
-            } catch (UnsupportedEncodingException e) {
-                throw new ConnectorIOException(e);
+            ConnectorResponseResult response = executeRequest(request, true);
+            processResponseErrors(response, false);
+            int statusCode = response.getStatusCode();
+            if (statusCode == 204) {
+                LOG.ok("204 - No content, Update was successful");
+            } else {
+                LOG.error("Not updated, statusCode: {0}", statusCode);
             }
-            request.setEntity(entity);
-
-            try (CloseableHttpResponse response = executeRequest(request, true)) {
-                processResponseErrors(response, false);
-                int statusCode = response.getStatusLine().getStatusCode();
-                if (statusCode == 204) {
-                    LOG.ok("204 - No content, Update was successful");
-                } else {
-                    LOG.error("Not updated, statusCode: {0}", statusCode);
-                }
-            } catch (IOException e) {
-                throw new ConnectorIOException(e);
-            }
-
         }
     }
 
     private SSLSocketFactory createCustomSSLSocketFactory() {
+        SSLContext sslContext = createCustomSSLContext();
+        return sslContext == null ? null : sslContext.getSocketFactory();
+    }
+
+    private SSLContext createCustomSSLContext() {
 
         LOG.ok("Initializing custom SSLSocketFactory method");
 
@@ -766,10 +708,10 @@ public class GraphEndpoint {
             PolyTrustManager polyTrustManager;
             if(validateWithCustomAndDefaultTrust){
 
-                 polyTrustManager = new PolyTrustManager(defaultTm, customManager) ;
+                polyTrustManager = new PolyTrustManager(defaultTm, customManager) ;
             } else {
 
-                 polyTrustManager = new PolyTrustManager(customManager) ;
+                polyTrustManager = new PolyTrustManager(customManager) ;
             }
 
 
@@ -786,7 +728,7 @@ public class GraphEndpoint {
         }
 
         LOG.info("SSL context initialize, about to return custom SSL socket factory");
-        return sslContext.getSocketFactory();
+        return sslContext;
     }
 
     private X509TrustManager buildCustomManager(String path) throws KeyStoreException, IOException, CertificateException,
@@ -816,13 +758,13 @@ public class GraphEndpoint {
     }
 
     public void close() {
-        ConnectorIOException closeFailure = null;
+        RuntimeException closeFailure = null;
         try {
-            if (httpClient != null) {
-                httpClient.close();
+            if (transport != null) {
+                transport.close();
             }
-        } catch (IOException e) {
-            closeFailure = new ConnectorIOException("Failed to close the Microsoft Graph HTTP client.", e);
+        } catch (RuntimeException e) {
+            closeFailure = e;
         } finally {
             tokenProvider.close();
         }

@@ -21,7 +21,21 @@ public class MSGraphConfiguration extends AbstractConfiguration
     private String tenantId = null;
     private String proxyHost;
     private String proxyPort;
-    private String pageSize = "100";
+    private String pageSize = "300";
+    private boolean http2AutoEnabled = false;
+    private int connectTimeoutMillis = 10_000;
+    private int connectionRequestTimeoutMillis = 10_000;
+    private int responseTimeoutMillis = 60_000;
+    private int maxHttpConnections = 32;
+    private int maxHttpConnectionsPerRoute = 16;
+    private int connectionTimeToLiveMillis = 300_000;
+    private int idleConnectionEvictionMillis = 60_000;
+    private int validateAfterInactivityMillis = 2_000;
+    private int fallbackKeepAliveMillis = 30_000;
+    private int maxResponseBodyBytes = 10 * 1024 * 1024;
+    private int maxAsyncConcurrentRequests = 32;
+    private int maxAsyncConcurrentRequestsPerRoute = 16;
+    private int maxAsyncPendingRequests = 64;
 
     // invites
     private boolean inviteGuests;
@@ -90,20 +104,26 @@ public class MSGraphConfiguration extends AbstractConfiguration
         this.tenantId = tenantId;
     }
 
-    @ConfigurationProperty(order = 35, displayMessageKey = "ValidateWithFailoverTrustStore.display", helpMessageKey = "ValidateWithFailoverTrustStore.help")
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 35, displayMessageKey = "validateWithFailoverTrust.display",
+            helpMessageKey = "validateWithFailoverTrust.help")
 
     public boolean isValidateWithFailoverTrust() { return validateWithFailoverTrust; }
 
     public void setValidateWithFailoverTrust(boolean validateWithFailoverTrust) { this.validateWithFailoverTrust =
             validateWithFailoverTrust; }
 
-    @ConfigurationProperty(order = 36, displayMessageKey = "PathToFailoverTrustStore.display", helpMessageKey = "PathToFailoverTrustStore.help")
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 36, displayMessageKey = "pathToFailoverTrustStore.display",
+            helpMessageKey = "pathToFailoverTrustStore.help")
 
     public String getPathToFailoverTrustStore() { return configHandler.getPathToFailoverTrustStore(); }
 
     public void setPathToFailoverTrustStore(String pathToFailoverTrustStore) { configHandler.setPathToFailoverTrustStore(pathToFailoverTrustStore); }
 
-    @ConfigurationProperty(order = 40, displayMessageKey = "ProxyHost.display", helpMessageKey = "ProxyHost.help")
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 40, displayMessageKey = "proxyHost.display",
+            helpMessageKey = "proxyHost.help")
 
     public String getProxyHost() {
         return proxyHost;
@@ -124,7 +144,138 @@ public class MSGraphConfiguration extends AbstractConfiguration
         this.pageSize = pageSize;
     }
 
-    @ConfigurationProperty(order = 50, displayMessageKey = "ProxyPort.display", helpMessageKey = "ProxyPort.help")
+
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 101, displayMessageKey = "http2AutoEnabled.display",
+            helpMessageKey = "http2AutoEnabled.help")
+
+    public boolean isHttp2AutoEnabled() { return http2AutoEnabled; }
+
+    public void setHttp2AutoEnabled(boolean http2AutoEnabled) { this.http2AutoEnabled = http2AutoEnabled; }
+
+
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 102, displayMessageKey = "connectTimeoutMillis.display",
+            helpMessageKey = "connectTimeoutMillis.help")
+
+    public int getConnectTimeoutMillis() { return connectTimeoutMillis; }
+
+    public void setConnectTimeoutMillis(int value) { connectTimeoutMillis = value; }
+
+
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 103, displayMessageKey = "connectionRequestTimeoutMillis.display",
+            helpMessageKey = "connectionRequestTimeoutMillis.help")
+
+    public int getConnectionRequestTimeoutMillis() { return connectionRequestTimeoutMillis; }
+
+    public void setConnectionRequestTimeoutMillis(int value) { connectionRequestTimeoutMillis = value; }
+
+
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 104, displayMessageKey = "responseTimeoutMillis.display",
+            helpMessageKey = "responseTimeoutMillis.help")
+
+    public int getResponseTimeoutMillis() { return responseTimeoutMillis; }
+
+    public void setResponseTimeoutMillis(int value) { responseTimeoutMillis = value; }
+
+
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 105, displayMessageKey = "maxHttpConnections.display",
+            helpMessageKey = "maxHttpConnections.help")
+
+    public int getMaxHttpConnections() { return maxHttpConnections; }
+
+    public void setMaxHttpConnections(int value) { maxHttpConnections = value; }
+
+
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 106, displayMessageKey = "maxHttpConnectionsPerRoute.display",
+            helpMessageKey = "maxHttpConnectionsPerRoute.help")
+
+    public int getMaxHttpConnectionsPerRoute() { return maxHttpConnectionsPerRoute; }
+
+    public void setMaxHttpConnectionsPerRoute(int value) { maxHttpConnectionsPerRoute = value; }
+
+
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 107, displayMessageKey = "connectionTimeToLiveMillis.display",
+            helpMessageKey = "connectionTimeToLiveMillis.help")
+
+    public int getConnectionTimeToLiveMillis() { return connectionTimeToLiveMillis; }
+
+    public void setConnectionTimeToLiveMillis(int value) { connectionTimeToLiveMillis = value; }
+
+
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 108, displayMessageKey = "idleConnectionEvictionMillis.display",
+            helpMessageKey = "idleConnectionEvictionMillis.help")
+
+    public int getIdleConnectionEvictionMillis() { return idleConnectionEvictionMillis; }
+
+    public void setIdleConnectionEvictionMillis(int value) { idleConnectionEvictionMillis = value; }
+
+
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 109, displayMessageKey = "validateAfterInactivityMillis.display",
+            helpMessageKey = "validateAfterInactivityMillis.help")
+
+    public int getValidateAfterInactivityMillis() { return validateAfterInactivityMillis; }
+
+    public void setValidateAfterInactivityMillis(int value) { validateAfterInactivityMillis = value; }
+
+
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 110, displayMessageKey = "fallbackKeepAliveMillis.display",
+            helpMessageKey = "fallbackKeepAliveMillis.help")
+
+    public int getFallbackKeepAliveMillis() { return fallbackKeepAliveMillis; }
+
+    public void setFallbackKeepAliveMillis(int value) { fallbackKeepAliveMillis = value; }
+
+
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 111, displayMessageKey = "maxResponseBodyBytes.display",
+            helpMessageKey = "maxResponseBodyBytes.help")
+
+    public int getMaxResponseBodyBytes() { return maxResponseBodyBytes; }
+
+    public void setMaxResponseBodyBytes(int value) { maxResponseBodyBytes = value; }
+
+
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 112, displayMessageKey = "maxAsyncConcurrentRequests.display",
+            helpMessageKey = "maxAsyncConcurrentRequests.help")
+
+    public int getMaxAsyncConcurrentRequests() { return maxAsyncConcurrentRequests; }
+
+    public void setMaxAsyncConcurrentRequests(int value) { maxAsyncConcurrentRequests = value; }
+
+
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 113, displayMessageKey = "maxAsyncConcurrentRequestsPerRoute.display",
+            helpMessageKey = "maxAsyncConcurrentRequestsPerRoute.help")
+
+    public int getMaxAsyncConcurrentRequestsPerRoute() { return maxAsyncConcurrentRequestsPerRoute; }
+
+    public void setMaxAsyncConcurrentRequestsPerRoute(int value) {
+        maxAsyncConcurrentRequestsPerRoute = value;
+    }
+
+
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 114, displayMessageKey = "maxAsyncPendingRequests.display",
+            helpMessageKey = "maxAsyncPendingRequests.help")
+
+    public int getMaxAsyncPendingRequests() { return maxAsyncPendingRequests; }
+
+    public void setMaxAsyncPendingRequests(int value) { maxAsyncPendingRequests = value; }
+
+
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 50, displayMessageKey = "proxyPort.display",
+            helpMessageKey = "proxyPort.help")
 
     public String getProxyPort() {
         return proxyPort;
@@ -133,6 +284,7 @@ public class MSGraphConfiguration extends AbstractConfiguration
     public void setProxyPort(String proxyPort) {
         this.proxyPort = proxyPort;
     }
+
 
     @ConfigurationProperty(order = 55, displayMessageKey = "DisabledPlans.display", helpMessageKey = "DisabledPlans.help")
 
@@ -143,6 +295,7 @@ public class MSGraphConfiguration extends AbstractConfiguration
     public void setDisabledPlans(String[] disabledPlans) {
         configHandler.setDisabledPlans(disabledPlans);
     }
+
 
     @ConfigurationProperty(order = 60, displayMessageKey = "InviteGuests.display", helpMessageKey = "InviteGuests.help")
 
@@ -187,7 +340,9 @@ public class MSGraphConfiguration extends AbstractConfiguration
         this.inviteMessage = inviteMessage;
     }
 
-    @ConfigurationProperty(order = 100, displayMessageKey = "ThrottlingMaxRetryCount.display", helpMessageKey = "ThrottlingMaxRetryCount.help")
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 100, displayMessageKey = "throttlingRetryCount.display",
+            helpMessageKey = "throttlingRetryCount.help")
 
     public Integer getThrottlingRetryCount() {
         return throttlingRetryCount;
@@ -197,7 +352,9 @@ public class MSGraphConfiguration extends AbstractConfiguration
         this.throttlingRetryCount = throttlingRetryCount;
     }
 
-    @ConfigurationProperty(order = 110, displayMessageKey = "ThrottlingMaxWait.display", helpMessageKey = "ThrottlingMaxWait.help")
+    @HttpConfigurationProperty
+    @ConfigurationProperty(order = 110, displayMessageKey = "throttlingRetryWait.display",
+            helpMessageKey = "throttlingRetryWait.help")
 
     public String getThrottlingRetryWait() { return throttlingRetryWait; }
 
@@ -340,7 +497,7 @@ public class MSGraphConfiguration extends AbstractConfiguration
         try {
             Float f = Float.parseFloat(throttlingRetryWait);
 
-            if (f < 0f) {
+            if (!Float.isFinite(f) || f < 0f) {
 
                 throw new ConfigurationException("The specified number for the maximum throttling request retry wait " +
                         "time has to be a non negative number!");
@@ -366,6 +523,29 @@ public class MSGraphConfiguration extends AbstractConfiguration
                     "greater than zero!");
         }
 
+        validatePositiveHttpValue("connectTimeoutMillis", connectTimeoutMillis);
+        validatePositiveHttpValue("connectionRequestTimeoutMillis", connectionRequestTimeoutMillis);
+        validatePositiveHttpValue("responseTimeoutMillis", responseTimeoutMillis);
+        validatePositiveHttpValue("maxHttpConnections", maxHttpConnections);
+        validatePositiveHttpValue("maxHttpConnectionsPerRoute", maxHttpConnectionsPerRoute);
+        validatePositiveHttpValue("connectionTimeToLiveMillis", connectionTimeToLiveMillis);
+        validatePositiveHttpValue("idleConnectionEvictionMillis", idleConnectionEvictionMillis);
+        validatePositiveHttpValue("validateAfterInactivityMillis", validateAfterInactivityMillis);
+        validatePositiveHttpValue("fallbackKeepAliveMillis", fallbackKeepAliveMillis);
+        validatePositiveHttpValue("maxResponseBodyBytes", maxResponseBodyBytes);
+        validatePositiveHttpValue("maxAsyncConcurrentRequests", maxAsyncConcurrentRequests);
+        validatePositiveHttpValue("maxAsyncConcurrentRequestsPerRoute",
+                maxAsyncConcurrentRequestsPerRoute);
+        validateNonNegativeHttpValue("maxAsyncPendingRequests", maxAsyncPendingRequests);
+        if (maxHttpConnectionsPerRoute > maxHttpConnections) {
+            throw new ConfigurationException(
+                    "maxHttpConnectionsPerRoute must not exceed maxHttpConnections.");
+        }
+        if (maxAsyncConcurrentRequestsPerRoute > maxAsyncConcurrentRequests) {
+            throw new ConfigurationException(
+                    "maxAsyncConcurrentRequestsPerRoute must not exceed maxAsyncConcurrentRequests.");
+        }
+
         LOG.info("Configuration valid");
     }
 
@@ -383,5 +563,17 @@ public class MSGraphConfiguration extends AbstractConfiguration
 
     public InetSocketAddress getProxyAddress() {
         return new InetSocketAddress(this.proxyHost, Integer.parseInt(this.proxyPort));
+    }
+
+    private static void validatePositiveHttpValue(String name, int value) {
+        if (value <= 0) {
+            throw new ConfigurationException(name + " must be positive.");
+        }
+    }
+
+    private static void validateNonNegativeHttpValue(String name, int value) {
+        if (value < 0) {
+            throw new ConfigurationException(name + " must not be negative.");
+        }
     }
 }

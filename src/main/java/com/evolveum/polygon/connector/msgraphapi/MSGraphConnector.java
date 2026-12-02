@@ -4,9 +4,9 @@ package com.evolveum.polygon.connector.msgraphapi;
 
 import com.evolveum.polygon.connector.msgraphapi.util.FilterHandler;
 import com.evolveum.polygon.connector.msgraphapi.util.ResourceQuery;
-import org.apache.http.client.methods.HttpGet;
-import org.apache.http.client.methods.HttpRequestBase;
-import org.apache.http.client.utils.URIBuilder;
+import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
+import org.apache.hc.core5.net.URIBuilder;
 import org.identityconnectors.common.CollectionUtil;
 import org.identityconnectors.common.logging.Log;
 import org.identityconnectors.framework.common.exceptions.ConnectionFailedException;
@@ -178,19 +178,12 @@ public class MSGraphConnector implements Connector,
             uriBuilder.setCustomQuery(customQuery);
             uriBuilder.setPath(getPath);
             LOG.info("Get latest sync token uri is {0} ", uriBuilder);
-            try {
-                URI uri = uriBuilder.build();
-                HttpGet syncTokenRequest = new HttpGet(uri);
-                JSONObject syncTokenJson = endpoint.callRequest(syncTokenRequest, true);
-                LOG.info("SyncToken JSON content {0}", syncTokenJson);
-                String deltaLink = syncTokenJson.getString("@odata.deltaLink");
-                return new SyncToken(deltaLink);
-            } catch (URISyntaxException e) {
-                StringBuilder sb = new StringBuilder();
-                sb.append("It was not possible create URI from UriBuider:").append(uriBuilder).append(";")
-                        .append(e.getLocalizedMessage());
-                throw new ConnectorException(sb.toString(), e);
-            }
+            URI uri = endpoint.getUri(uriBuilder);
+            HttpGet syncTokenRequest = new HttpGet(uri);
+            JSONObject syncTokenJson = endpoint.callRequest(syncTokenRequest, true);
+            LOG.info("SyncToken JSON content {0}", syncTokenJson);
+            String deltaLink = syncTokenJson.getString("@odata.deltaLink");
+            return new SyncToken(deltaLink);
 
         } else {
             LOG.error("Attribute of type ObjectClass is not supported. Only Account objectclass is supported for getLatestSyncToken currently.");
@@ -222,7 +215,7 @@ public class MSGraphConnector implements Connector,
 
             LOG.ok("Token and selector pair:" + tokenValue+"&"+selector);
 
-            HttpRequestBase request = new HttpGet(tokenValue+"&"+selector);
+            HttpUriRequestBase request = new HttpGet(tokenValue+"&"+selector);
             //request.setRetryHandler(new StandardHttpRequestRetryHandler(5, true));
             JSONObject firstCall = endpoint.callRequest(request, true);
             JSONArray value = new JSONArray();
@@ -249,7 +242,7 @@ public class MSGraphConnector implements Connector,
             }
             while (morePages == true) {
                 JSONObject nextLinkJson = new JSONObject();
-                HttpRequestBase nextLinkUriRequest = new HttpGet(nextLink+"&"+selector);
+                HttpUriRequestBase nextLinkUriRequest = new HttpGet(nextLink+"&"+selector);
                 LOG.ok("nextLinkUriRequest {0}", nextLinkUriRequest);
                 nextLinkJson = endpoint.callRequest(nextLinkUriRequest, true);
                 if (nextLinkJson.has("@odata.nextLink") && nextLinkJson.getString("@odata.nextLink") != null &&
@@ -500,12 +493,7 @@ public class MSGraphConnector implements Connector,
         final URIBuilder uriBuilder = endpoint.createURIBuilder();
         uriBuilder.setPath(USERS);
         LOG.info("path: {0}", uriBuilder);
-        final URI uri;
-        try {
-            uri = uriBuilder.build();
-        } catch (URISyntaxException e) {
-            throw new ConnectorException("It is not possible to create URI" + e.getLocalizedMessage(), e);
-        }
+        final URI uri = endpoint.getUri(uriBuilder);
         HttpGet request = new HttpGet(uri);
         endpoint.callRequest(request, false);
     }

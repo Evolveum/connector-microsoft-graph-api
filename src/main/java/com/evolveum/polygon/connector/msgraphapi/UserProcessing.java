@@ -3,9 +3,10 @@ package com.evolveum.polygon.connector.msgraphapi;
 import com.evolveum.polygon.common.GuardedStringAccessor;
 import com.evolveum.polygon.connector.msgraphapi.util.ResourceQuery;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.http.client.methods.*;
-import org.apache.http.client.utils.URIBuilder;
-import org.apache.http.entity.ByteArrayEntity;
+import org.apache.hc.client5.http.classic.methods.*;
+import org.apache.hc.core5.net.URIBuilder;
+import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
 import org.identityconnectors.common.security.GuardedString;
 import org.identityconnectors.framework.common.exceptions.InvalidAttributeValueException;
 import org.identityconnectors.framework.common.objects.*;
@@ -830,7 +831,7 @@ public class UserProcessing extends ObjectProcessing {
 
         final GraphEndpoint endpoint = getGraphEndpoint();
         final URIBuilder uriBuilder = endpoint.createURIBuilder().setPath(USERS + "/" + uid.getUidValue() + ASSIGN_LICENSES);
-        HttpEntityEnclosingRequestBase request = null;
+        HttpPost request = null;
         URI uri = endpoint.getUri(uriBuilder);
         request = new HttpPost(uri);
 
@@ -875,7 +876,7 @@ public class UserProcessing extends ObjectProcessing {
         final URIBuilder uriBuilder = endpoint.createURIBuilder().setPath(USERS + "/" + uid.getUidValue() + MANAGER);
 
         if (managerId != null) {
-            HttpEntityEnclosingRequestBase request = null;
+            HttpPut request = null;
             URI uri = endpoint.getUri(uriBuilder);
             request = new HttpPut(uri);
 
@@ -952,7 +953,7 @@ public class UserProcessing extends ObjectProcessing {
         URI uri = endpoint.getUri(uriBuilder);
         LOG.info("update user, PATCH");
         LOG.info("Path: {0}", uri);
-        HttpEntityEnclosingRequestBase request = new HttpPatch(uri);
+        HttpPatch request = new HttpPatch(uri);
         List<JSONObject> jsonObjectAccount = buildLayeredAttribute(oldJson, attrsDelta, EXCLUDE_ATTRS_OF_USER, SPO_ATTRS);
         endpoint.callRequestNoContentNoJson(request, jsonObjectAccount);
 
@@ -987,10 +988,10 @@ public class UserProcessing extends ObjectProcessing {
         URI uri = endpoint.getUri(uriBuilder);
 
         if (photoData != null) {
-            HttpEntityEnclosingRequestBase request = new HttpPut(uri);
+            HttpPut request = new HttpPut(uri);
             try {
                 request.setHeader("Content-Type", "image/jpeg");
-                request.setEntity(new ByteArrayEntity(photoData));
+                request.setEntity(new ByteArrayEntity(photoData, ContentType.IMAGE_JPEG));
                 endpoint.callRequest(request, false);
             } catch (IllegalArgumentException e) {
                 LOG.error("Invalid Base64 encoded photo data");
@@ -1069,7 +1070,7 @@ public class UserProcessing extends ObjectProcessing {
 
             final URIBuilder uriBuilder = endpoint.createURIBuilder().setPath(INVITATIONS);
             final URI uri = endpoint.getUri(uriBuilder);
-            final HttpEntityEnclosingRequestBase request = new HttpPost(uri);
+            final HttpPost request = new HttpPost(uri);
             final JSONObject payload = buildInvitation(displayName, mail, userType);
             final JSONObject jsonRequest = endpoint.callRequest(request, payload, true);
             newUid = new Uid(jsonRequest.getJSONObject(ATTR_INVITED_USER).getString(ATTR_ID));
@@ -1083,7 +1084,7 @@ public class UserProcessing extends ObjectProcessing {
 
             final URIBuilder uriBuilder = endpoint.createURIBuilder().setPath(USERS);
             final URI uri = endpoint.getUri(uriBuilder);
-            final HttpEntityEnclosingRequestBase request = new HttpPost(uri);
+            final HttpPost request = new HttpPost(uri);
             final JSONObject payload = buildLayeredAttributeJSON(attributes, EXCLUDE_ATTRS_OF_USER);
             final JSONObject jsonRequest = endpoint.callRequest(request, payload, true);
             newUid = new Uid(jsonRequest.getString(ATTR_ID));

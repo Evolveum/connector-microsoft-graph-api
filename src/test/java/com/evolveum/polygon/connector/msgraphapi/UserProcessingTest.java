@@ -2,7 +2,7 @@ package com.evolveum.polygon.connector.msgraphapi;
 
 import com.evolveum.polygon.connector.msgraphapi.integration.BasicConfigurationForTests;
 import org.identityconnectors.common.security.GuardedString;
-import org.apache.http.client.methods.HttpEntityEnclosingRequestBase;
+import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
 import org.identityconnectors.framework.common.exceptions.InvalidAttributeValueException;
 import org.identityconnectors.framework.common.objects.Attribute;
 import org.identityconnectors.framework.common.objects.AttributeBuilder;
@@ -39,8 +39,12 @@ public class UserProcessingTest extends BasicConfigurationForTests {
         }
 
         @Override
-        public JSONObject callRequest(HttpEntityEnclosingRequestBase request, JSONObject json, Boolean parseResult) {
-            this.lastPath = request.getURI().getPath();
+        public JSONObject callRequest(HttpUriRequestBase request, JSONObject json, Boolean parseResult) {
+            try {
+                this.lastPath = request.getUri().getPath();
+            } catch (java.net.URISyntaxException e) {
+                throw new AssertionError("Test request URI is invalid.", e);
+            }
             this.lastPayload = json;
             return new JSONObject().put("invitedUser", new JSONObject().put("id", "invited-user-id"));
         }

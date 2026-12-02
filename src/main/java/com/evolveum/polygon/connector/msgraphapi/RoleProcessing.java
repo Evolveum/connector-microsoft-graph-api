@@ -1,7 +1,7 @@
 package com.evolveum.polygon.connector.msgraphapi;
 
-import org.apache.http.client.methods.*;
-import org.apache.http.client.utils.URIBuilder;
+import org.apache.hc.client5.http.classic.methods.*;
+import org.apache.hc.core5.net.URIBuilder;
 import org.identityconnectors.framework.common.objects.*;
 import org.identityconnectors.framework.common.objects.filter.ContainsAllValuesFilter;
 import org.identityconnectors.framework.common.objects.filter.ContainsFilter;
@@ -178,8 +178,8 @@ public class RoleProcessing extends ObjectProcessing {
         final URI uri = endpoint.getUri(uriBuilder);
         LOG.info("uri {0}", uri);
 
-        HttpEntityEnclosingRequestBase request;
-        LOG.info("HttpEntityEnclosingRequestBase request");
+        HttpPost request;
+        LOG.info("HTTP POST request");
 
         request = new HttpPost(uri);
         LOG.info("create true - HTTP POST {0}", uri);
@@ -210,7 +210,7 @@ public class RoleProcessing extends ObjectProcessing {
         LOG.info("Uri for delete: {0}", uriBuilder);
 
         final URI uri = endpoint.getUri(uriBuilder);
-        final HttpRequestBase request = new HttpDelete(uri);
+        final HttpDelete request = new HttpDelete(uri);
         endpoint.callRequest(request, false);
     }
 
